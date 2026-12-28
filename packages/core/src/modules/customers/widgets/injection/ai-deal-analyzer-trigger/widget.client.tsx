@@ -219,7 +219,7 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
   const docked = dock.state.assistant?.agent === DEAL_ANALYZER_AGENT_ID
 
   React.useLayoutEffect(() => {
-    if (!docked || dock.state.collapsed || !window.matchMedia?.(dockViewport).matches) return
+    if (!docked || dock.state.collapsed) return
     if (JSON.stringify(dock.state.assistant?.pageContext) === JSON.stringify(pageContext)) return
     dock.dock(assistant)
   }, [assistant, dock, docked, pageContext])

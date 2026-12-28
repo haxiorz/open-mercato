@@ -84,9 +84,13 @@ describe('Deal Analyzer dock and dialog', () => {
     }))
   })
 
-  it('opens the sheet on mobile and returns focus on Escape even with a stored dock', async () => {
+  it('refreshes a stored dock on mobile, opens the sheet, and restores focus on Escape', async () => {
     const dock = setDock(false)
     render(<DealAnalyzerTriggerWidget context={{ selectedRowIds: ['current-deal'] }} />, { wrapper })
+    expect(dock).toHaveBeenCalledWith(expect.objectContaining({
+      pageContext: expect.objectContaining({ recordId: 'current-deal' }),
+    }))
+    dock.mockClear()
     const trigger = screen.getByRole('button', { name: 'Open Deal Analyzer AI agent' })
     fireEvent.click(trigger)
 
