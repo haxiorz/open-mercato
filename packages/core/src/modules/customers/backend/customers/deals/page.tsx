@@ -1293,6 +1293,13 @@ export default function CustomersDealsPage() {
   }, [associationFilterTree.root.children])
 
   const dealsPresets = React.useMemo<FilterPreset[]>(() => makeDealsPresets(), [])
+  const tableTitle = t('customers.deals.list.title')
+  const visibleRowCount = isLoading || customFieldDefsLoading || loadFailed ? 0 : rows.length
+  const tableContext = React.useMemo(() => ({
+    tableId: extensionPoints.hosts.dealsTable.tableId,
+    title: tableTitle,
+    rowCount: visibleRowCount,
+  }), [tableTitle, visibleRowCount])
 
   return (
     <Page>
@@ -1314,7 +1321,7 @@ export default function CustomersDealsPage() {
           stickyFirstColumn
           stickyActionsColumn
           actionsColumnAlign="center"
-          title={t('customers.deals.list.title')}
+          title={tableTitle}
           titleHeadingLevel={1}
           actions={canManageDeals ? (
             <Button asChild>
@@ -1408,6 +1415,7 @@ export default function CustomersDealsPage() {
           exporter={exportConfig}
           entityId={E.customers.customer_deal}
           perspective={{ tableId: extensionPoints.hosts.dealsTable.tableId }}
+          injectionContext={tableContext}
           advancedFilter={{
             auto: true,
             value: filterPanel.tree,

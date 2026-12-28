@@ -8,12 +8,94 @@
  * renaming on either side (for example re-introducing `_selectedRowIds` on
  * the DataTable while the widget still reads bare keys) breaks the build.
  */
-import { renderHook } from '@testing-library/react'
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { useAiDock } from '@open-mercato/ui/ai/AiDock'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import english from '../../../../i18n/en.json'
-import { buildDealAnalyzerPageContext, useDealAnalyzerSuggestions } from '../widget.client'
+import DealAnalyzerTriggerWidget, {
+  buildDealAnalyzerPageContext,
+  DEAL_ANALYZER_AGENT_ID,
+  useDealAnalyzerSuggestions,
+} from '../widget.client'
 
 jest.mock('@open-mercato/ui/ai/AiChat', () => ({ AiChat: () => null }))
+jest.mock('@open-mercato/ui/ai/AiDock', () => ({ useAiDock: jest.fn() }))
+
+describe('Deal Analyzer dock and dialog', () => {
+  const originalMatchMedia = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+  const wrapper = ({ children }: { children: React.ReactNode }) => (
+    <I18nProvider locale="en" dict={english}>{children}</I18nProvider>
+  )
+
+  function setDock(matchesDesktop: boolean, collapsed = false) {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: jest.fn(() => ({ matches: matchesDesktop })),
+    })
+    const dock = jest.fn()
+    jest.mocked(useAiDock).mockReturnValue({
+      state: {
+        assistant: {
+          agent: DEAL_ANALYZER_AGENT_ID,
+          label: 'Deal Analyzer',
+          pageContext: { view: 'customers.deals.list', recordId: 'old-deal', extra: { selectedCount: 1, totalMatching: 2 } },
+        },
+        width: 420,
+        collapsed,
+      },
+      dock,
+      undock: jest.fn(),
+      isDocked: () => true,
+    })
+    return dock
+  }
+
+  afterEach(() => {
+    if (originalMatchMedia) Object.defineProperty(window, 'matchMedia', originalMatchMedia)
+    else Reflect.deleteProperty(window, 'matchMedia')
+  })
+
+  it('updates the visible dock on selection changes and clears stale deal IDs', () => {
+    const dock = setDock(true)
+    const { rerender } = render(<DealAnalyzerTriggerWidget context={{ selectedRowIds: ['current-deal'] }} />, { wrapper })
+    expect(dock).toHaveBeenLastCalledWith(expect.objectContaining({
+      pageContext: expect.objectContaining({ recordId: 'current-deal' }),
+    }))
+
+    rerender(<DealAnalyzerTriggerWidget context={{ rowCount: 2 }} />)
+
+    expect(dock).toHaveBeenLastCalledWith(expect.objectContaining({
+      pageContext: expect.objectContaining({ recordId: null, extra: { selectedCount: 0, totalMatching: 2 } }),
+      contextItems: [{ label: '2 deals in view' }],
+    }))
+  })
+
+  it('reopens a collapsed desktop dock with the current selection', () => {
+    const dock = setDock(true, true)
+    render(<DealAnalyzerTriggerWidget context={{ selectedRowIds: ['current-deal'] }} />, { wrapper })
+    expect(dock).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Deal Analyzer AI agent' }))
+
+    expect(dock).toHaveBeenCalledWith(expect.objectContaining({
+      pageContext: expect.objectContaining({ recordId: 'current-deal' }),
+    }))
+  })
+
+  it('opens the sheet on mobile and returns focus on Escape even with a stored dock', async () => {
+    const dock = setDock(false)
+    render(<DealAnalyzerTriggerWidget context={{ selectedRowIds: ['current-deal'] }} />, { wrapper })
+    const trigger = screen.getByRole('button', { name: 'Open Deal Analyzer AI agent' })
+    fireEvent.click(trigger)
+
+    const dialog = screen.getByRole('dialog', { name: 'Deal Analyzer' })
+    expect(dock).not.toHaveBeenCalled()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
 
 it('keeps analysis suggestions separate from the explicit stage move request', () => {
   const { result, rerender } = renderHook((count: number) => useDealAnalyzerSuggestions(count > 0, count), {

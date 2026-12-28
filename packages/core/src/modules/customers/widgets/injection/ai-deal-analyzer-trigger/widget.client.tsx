@@ -8,7 +8,7 @@ import * as React from 'react'
 import { Handshake, PanelRightOpen, TrendingDown } from 'lucide-react'
 import { AiChat, type AiChatSuggestion, type AiChatContextItem } from '@open-mercato/ui/ai/AiChat'
 import { AiIcon } from '@open-mercato/ui/ai/AiIcon'
-import { useAiDock } from '@open-mercato/ui/ai/AiDock'
+import { useAiDock, type AiDockedAssistant } from '@open-mercato/ui/ai/AiDock'
 import { useAiChatSessions } from '@open-mercato/ui/ai/AiChatSessions'
 import { ChatPaneTabs } from '@open-mercato/ui/ai/ChatPaneTabs'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -24,6 +24,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 
 export const DEAL_ANALYZER_AGENT_ID = 'customers.deal_analyzer'
+const dockViewport = '(min-width: 64rem)'
 
 export interface DealAnalyzerPageContext {
   view: 'customers.deals.list'
@@ -179,6 +180,7 @@ interface DealAnalyzerTriggerProps {
 export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTriggerProps) {
   const t = useT()
   const dock = useAiDock()
+  const triggerRef = React.useRef<HTMLButtonElement>(null)
   const [open, setOpen] = React.useState(false)
   const pageContext = React.useMemo(() => buildDealAnalyzerPageContext(context), [context])
 
@@ -187,40 +189,49 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
   const suggestions = useDealAnalyzerSuggestions(hasSelection, selectedCount)
   const contextItems = useDealAnalyzerContextItems(pageContext)
 
+  const assistant = React.useMemo<AiDockedAssistant>(() => ({
+    agent: DEAL_ANALYZER_AGENT_ID,
+    label: t('customers.deal_analyzer.sheet.title', 'Deal Analyzer'),
+    description: t('customers.deal_analyzer.dock.subtitle', 'Deals'),
+    pageContext: pageContext as unknown as Record<string, unknown>,
+    placeholder: t(
+      'customers.deal_analyzer.sheet.composerPlaceholder',
+      'Analyze stalled deals, propose stage moves...',
+    ),
+    suggestions,
+    contextItems,
+    welcomeTitle: t('customers.deal_analyzer.sheet.welcomeTitle', 'Deal Analyzer'),
+    welcomeDescription: hasSelection
+      ? t(
+          'customers.deal_analyzer.sheet.welcomeDescriptionSelection',
+          'Ready to analyze your {count} selected deals:',
+        ).replace('{count}', String(selectedCount))
+      : t(
+          'customers.deal_analyzer.sheet.welcomeDescriptionAll',
+          'Analyze deal pipeline health and propose stage moves:',
+        ),
+  }), [contextItems, hasSelection, pageContext, selectedCount, suggestions, t])
+
+  const docked = dock.state.assistant?.agent === DEAL_ANALYZER_AGENT_ID
+
+  React.useLayoutEffect(() => {
+    if (!docked || dock.state.collapsed || !window.matchMedia?.(dockViewport).matches) return
+    if (JSON.stringify(dock.state.assistant?.pageContext) === JSON.stringify(pageContext)) return
+    dock.dock(assistant)
+  }, [assistant, dock, docked, pageContext])
+
+  const handleDock = React.useCallback(() => {
+    dock.dock(assistant)
+    setOpen(false)
+  }, [assistant, dock])
+
   const handleTriggerClick = React.useCallback(() => {
-    if (dock.state.assistant?.agent === DEAL_ANALYZER_AGENT_ID) {
-      dock.dock(dock.state.assistant)
-      setOpen(false)
+    if (docked && window.matchMedia?.(dockViewport).matches) {
+      handleDock()
       return
     }
     setOpen(true)
-  }, [dock])
-
-  const handleDock = React.useCallback(() => {
-    dock.dock({
-      agent: DEAL_ANALYZER_AGENT_ID,
-      label: t('customers.deal_analyzer.sheet.title', 'Deal Analyzer'),
-      description: t('customers.deal_analyzer.dock.subtitle', 'Deals'),
-      pageContext: pageContext as unknown as Record<string, unknown>,
-      placeholder: t(
-        'customers.deal_analyzer.sheet.composerPlaceholder',
-        'Analyze stalled deals, propose stage moves...',
-      ),
-      suggestions,
-      contextItems,
-      welcomeTitle: t('customers.deal_analyzer.sheet.welcomeTitle', 'Deal Analyzer'),
-      welcomeDescription: hasSelection
-        ? t(
-            'customers.deal_analyzer.sheet.welcomeDescriptionSelection',
-            'Ready to analyze your {count} selected deals:',
-          ).replace('{count}', String(selectedCount))
-        : t(
-            'customers.deal_analyzer.sheet.welcomeDescriptionAll',
-            'Analyze deal pipeline health and propose stage moves:',
-          ),
-    })
-    setOpen(false)
-  }, [contextItems, dock, hasSelection, pageContext, selectedCount, suggestions, t])
+  }, [docked, handleDock])
 
   const triggerLabel = t(
     'customers.deal_analyzer.trigger.ariaLabel',
@@ -231,6 +242,7 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
   return (
     <>
       <Button
+        ref={triggerRef}
         type="button"
         variant="outline"
         onClick={handleTriggerClick}
@@ -259,6 +271,11 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
             'flex flex-col gap-3 p-4',
           )}
           data-ai-deal-analyzer-sheet=""
+          onCloseAutoFocus={(event) => {
+            if (!triggerRef.current) return
+            event.preventDefault()
+            triggerRef.current.focus()
+          }}
         >
           <DialogHeader>
             <div className="flex items-center gap-3 pr-8">

@@ -14,6 +14,7 @@ type TestColumn = {
   cell: (context: { row: { original: TestRow } }) => React.ReactNode
   meta?: { hidden?: boolean; alwaysVisible?: boolean; filterOptions?: Array<{ value: string; label: string }> }
 }
+type TestTableContext = { tableId: string; title: string; rowCount: number }
 
 const mockReadDealTypes = jest.fn()
 const mockReportError = jest.fn()
@@ -21,7 +22,7 @@ let mockScopeVersion = 0
 let mockSearch = ''
 const mockDealListUrls: string[] = []
 const mockTokens = ['renewal', 'Renewal', 'none', 'Renewal', null]
-const captured = { columns: [] as TestColumn[] }
+const captured: { columns: TestColumn[]; injectionContext?: TestTableContext } = { columns: [] }
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
@@ -34,8 +35,13 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   withDataTableNamespaces: <TRecord,>(record: TRecord) => record,
-  DataTable: ({ data, columns }: { data: TestRow[]; columns: TestColumn[] }) => {
+  DataTable: ({ data, columns, injectionContext }: {
+    data: TestRow[]
+    columns: TestColumn[]
+    injectionContext?: TestTableContext
+  }) => {
     captured.columns = columns
+    captured.injectionContext = injectionContext
     const column = columns.find((entry) => entry.accessorKey === 'dealType')
     return data.map((original) => <div data-testid="deal-type-cell" key={original.id}>{column?.cell({ row: { original } })}</div>)
   },
@@ -69,6 +75,7 @@ const items = [
 
 beforeEach(() => {
   captured.columns = []
+  captured.injectionContext = undefined
   mockScopeVersion = 0
   mockSearch = ''
   mockDealListUrls.length = 0
@@ -100,6 +107,10 @@ it.each([false, true])('offers exact dictionary and row tokens when organization
     }))
     expect(column.meta?.hidden).toBeFalsy()
     expect(column.meta?.alwaysVisible).toBeFalsy()
+    expect(captured.injectionContext).toMatchObject({
+      title: messages['customers.deals.list.title'],
+      rowCount: mockTokens.length,
+    })
   })
   expect(screen.getAllByTestId('deal-type-cell').map((cell) => cell.textContent)).toEqual([
     organizationRequired ? 'renewal' : 'Contract extension', 'Renewal', 'none', 'Renewal', messages['customers.deals.list.noValue'],
