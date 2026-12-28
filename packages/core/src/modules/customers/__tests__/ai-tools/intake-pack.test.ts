@@ -256,9 +256,27 @@ describe('intake discovery', () => {
     }))
   })
 
-  it.each([1, 2, 11, 12])('batches record access when hidden exact matches precede %i visible matches', async (visibleCount) => {
+  it('respects per-person company labels returned by route extensions', async () => {
     const email = 'jess@example.org'
-    const hiddenCount = 120
+    const ids = [personId, otherId]
+    findMock.mockImplementation(async (_em, _model, where) => where.kind === 'person'
+      ? ids.map((id) => ({ id, primaryEmail: email })) : [])
+    runMock.mockImplementation(async ({ path }: AiApiOperationRequest) => {
+      if (path === '/customers/people') return success(page(ids.map((id) => ({ id, primary_email: email }))))
+      const id = path.split('/')[3]
+      return success(page([{ id, companyId, displayName: id === personId ? 'Restricted' : 'Example', isPrimary: true }]))
+    })
+    expect(await tool('match_lead').handler({ email }, context())).toMatchObject({
+      people: [
+        { id: personId, affiliations: [{ companyId, displayName: 'Restricted' }] },
+        { id: otherId, affiliations: [{ companyId, displayName: 'Example' }] },
+      ],
+    })
+  })
+
+  it.each([1, 2, 11, 12, 100])('batches record access when hidden exact matches precede %i visible matches', async (visibleCount) => {
+    const email = 'jess@example.org'
+    const hiddenCount = 320
     const ids = Array.from({ length: hiddenCount + visibleCount }, (_, index) =>
       `a8498358-f485-422e-813d-${String(index).padStart(12, '0')}`,
     )
@@ -282,7 +300,7 @@ describe('intake discovery', () => {
       if (path !== '/customers/people') return success(page([]))
       const projectedIds = String(query?.ids).split(',')
       return success({
-        items: projectedIds.slice(0, 10).map((id) => ({ id, primary_email: email })),
+        items: projectedIds.reverse().slice(0, Number(query?.pageSize)).map((id) => ({ id, primary_email: email })),
         total: projectedIds.length,
       })
     })
@@ -294,7 +312,7 @@ describe('intake discovery', () => {
         truncated: visibleCount > 10,
         needsReview: visibleCount > 1,
       })
-      expect(runIdQuery.mock.calls.map(([query]) => query.ids.length)).toEqual([50, 50, 20 + visibleCount])
+      expect(runIdQuery.mock.calls.map(([query]) => query.ids.length)).toEqual([50, 50, 50, 50, 50, 50, Math.min(50, 20 + visibleCount)])
       expect(runMock).toHaveBeenCalledWith(expect.objectContaining({
         path: '/customers/people', query: expect.objectContaining({ ids: visibleIds.slice(0, 11).join(',') }),
       }))

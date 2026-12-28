@@ -100,7 +100,9 @@ const matchLead: CustomersAiToolDefinition = {
       target.set(id, current)
     }
     const search = (path: '/customers/people' | '/customers/companies', query: { ids: string } | { search: string }) =>
-      runCustomerApi<MatchPage>(ctx, { method: 'GET', path, query: { ...query, page: 1, pageSize } }, matchLead)
+      runCustomerApi<MatchPage>(ctx, {
+        method: 'GET', path, query: { ...query, page: 1, pageSize: 'ids' in query ? pageSize + 1 : pageSize },
+      }, matchLead)
     const access = resolveAiToolRecordReadGuard(ctx, matchLead.requiredFeatures)
     const [personIds, companyIds] = email ? await matchEmail(ctx, email, access) : [[], []]
     const [emailPeople, emailCompanies, phoneResult, phonePeople, phoneCompanies] = await Promise.all([
@@ -130,8 +132,12 @@ const matchLead: CustomersAiToolDefinition = {
     ] as const) {
       if (!page) continue
       if (page.totalIsCapped || page.total > page.items.length) truncated = true
-      for (const row of page.items) {
-        if (unverified && !unverified.has(row.id)) continue
+      // List endpoints can sort independently. Project the whole bounded
+      // window, then restore exact-match order before cutting it to ten.
+      const ordered = unverified
+        ? [...unverified].flatMap((id) => page.items.find((row) => row.id === id) ?? [])
+        : page.items
+      for (const row of ordered) {
         const name = row.display_name ?? row.displayName ?? null
         if (email && matchesProjectedEmail(row, email)) {
           unverified?.delete(row.id)
@@ -153,9 +159,16 @@ const matchLead: CustomersAiToolDefinition = {
       scope,
       (path) => runCustomerApi(ctx, { method: 'GET', path }, matchLead),
     )
+    // A route extension may supply a different label for the same company
+    // on two people. Never copy a per-person override into another result.
+    const labels = affiliationsByPerson.map((items) => items.map(({ companyId, displayName }) => ({ id: companyId, displayName })))
+    const companyNames = new Map(labels.flat().map(({ id, displayName }) => [id, displayName]))
+    const sharedNames = labels.every((group) => group.every(({ id, displayName }) => companyNames.get(id) === displayName))
+      ? await projectCustomerNames(access, Array.from(companyNames, ([id, displayName]) => ({ id, displayName })))
+      : null
     const candidates = await Promise.all(selected.map(async (person, index) => {
       const items = affiliationsByPerson[index]
-      const names = await projectCustomerNames(access, items.map(({ companyId, displayName }) => ({ id: companyId, displayName })))
+      const names = sharedNames ?? await projectCustomerNames(access, labels[index])
       const affiliations = items.map(({ id, companyId, isPrimary }) => ({
         linkId: id, companyId, displayName: names.get(companyId) ?? null, isPrimary,
       }))
