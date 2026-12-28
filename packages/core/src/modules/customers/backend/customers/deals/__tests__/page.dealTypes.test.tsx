@@ -24,6 +24,9 @@ const mockDealListUrls: string[] = []
 const mockOptionalUrls: string[] = []
 let mockFeatures: string[] | undefined
 let mockStaffModule: boolean | null = true
+let mockStaffStatus = 200
+let mockCapped = false
+const mockOptionalHeaders: unknown[] = []
 const mockTokens = ['renewal', 'Renewal', 'none', 'Renewal', null]
 const captured: { columns: TestColumn[]; injectionContext?: TestTableContext; selectionScopeKey?: string } = { columns: [] }
 
@@ -57,17 +60,27 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   },
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: async (url: string) => {
+  apiCall: async (url: string, init?: RequestInit) => {
     if (url.startsWith('/api/customers/deals?')) mockDealListUrls.push(url)
-    if (url === '/api/customers/pipelines' || url.startsWith('/api/auth/users?')) mockOptionalUrls.push(url.split('?')[0])
+    if (url === '/api/customers/pipelines' || url.startsWith('/api/auth/users?')) {
+      mockOptionalUrls.push(url.split('?')[0])
+      mockOptionalHeaders.push(init?.headers)
+    }
     return {
       ok: true,
-      result: { items: url.startsWith('/api/customers/deals?') ? mockTokens.map((token, index) => ({ id: String(index), deal_type: token })) : [] },
+      result: {
+        items: url.startsWith('/api/customers/deals?') ? mockTokens.map((token, index) => ({ id: String(index), deal_type: token })) : [],
+        ...(mockCapped ? { total: 10_000, totalIsCapped: true } : {}),
+      },
     }
   },
-  readApiResultOrThrow: (url: string) => {
+  readApiResultOrThrow: (url: string, init?: RequestInit) => {
     if (url.startsWith('/api/customers/dictionaries/deal_types?')) return mockReadDealTypes(url)
-    if (url.startsWith('/api/staff/team-members/assignable?')) mockOptionalUrls.push(url.split('?')[0])
+    if (url.startsWith('/api/staff/team-members/assignable?')) {
+      mockOptionalUrls.push(url.split('?')[0])
+      mockOptionalHeaders.push(init?.headers)
+      if (mockStaffStatus !== 200) return Promise.reject({ status: mockStaffStatus })
+    }
     return Promise.resolve({ items: [] })
   },
 }))
@@ -96,12 +109,16 @@ beforeEach(() => {
   mockOptionalUrls.length = 0
   mockFeatures = undefined
   mockStaffModule = true
+  mockOptionalHeaders.length = 0
+  mockStaffStatus = 200
+  mockCapped = false
   mockReadDealTypes.mockReset()
   mockReportError.mockReset()
 })
 
 it.each([
   { staff: true, grants: [], paths: [] },
+  { staff: null, grants: ['customers.interactions.manage', 'auth.users.list'], paths: [] },
   { staff: true, grants: ['customers.roles.view'], paths: [] },
   { staff: true, grants: ['customers.pipelines.view', 'customers.interactions.manage'], paths: ['/api/customers/pipelines', '/api/staff/team-members/assignable'] },
   { staff: true, grants: ['customers.roles.view', 'customers.activities.manage'], paths: ['/api/staff/team-members/assignable'] },
@@ -117,6 +134,23 @@ it.each([
   mockFeatures = ['customers.deals.view', ...grants]
   await act(async () => rerender(<CustomersDealsPage />))
   expect([...mockOptionalUrls].sort()).toEqual([...paths].sort())
+  for (const headers of mockOptionalHeaders) expect(headers).toMatchObject({ 'x-om-forbidden-redirect': '0' })
+})
+
+it.each([
+  { status: 404, grants: [], fallback: false },
+  { status: 404, grants: ['auth.users.list'], fallback: true },
+  { status: 403, grants: ['auth.users.list'], fallback: false },
+])('keeps the deals page usable for staff $status with grants $grants', async ({ status, grants, fallback }) => {
+  mockFeatures = ['customers.deals.view', 'customers.interactions.manage', ...grants]
+  mockStaffStatus = status
+  mockCapped = true
+  mockReadDealTypes.mockResolvedValue({ items })
+  renderWithProviders(<CustomersDealsPage />, { dict: messages })
+  expect(await screen.findAllByTestId('deal-type-cell')).toHaveLength(mockTokens.length)
+  expect(mockOptionalUrls).toEqual(['/api/staff/team-members/assignable', ...(fallback ? ['/api/auth/users'] : [])])
+  for (const headers of mockOptionalHeaders) expect(headers).toMatchObject({ 'x-om-forbidden-redirect': '0' })
+  expect(captured.injectionContext?.rowCount).toBe(mockTokens.length)
 })
 
 it('gives the table a new selection scope immediately on an organization change', async () => {

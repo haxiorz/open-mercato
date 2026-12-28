@@ -813,7 +813,9 @@ export default function CustomersDealsPage() {
     queryKey: ['customers', 'deals', 'owner-roster', scopeVersion, activeOrgId, staffEnabled, staffOnly],
     enabled: canLoadOwners,
     retry: false,
-    queryFn: ({ signal }) => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled, staffOnly, signal }),
+    queryFn: ({ signal }) => fetchAssignableStaffMembers('', {
+      pageSize: 100, activeOrgId, staffEnabled, staffOnly, signal, suppressForbiddenRedirect: true,
+    }),
   })
   const visibleOwners = canLoadOwners ? ownerRosterQuery.data : undefined
   const currentUserName = useQuery({
@@ -837,7 +839,9 @@ export default function CustomersDealsPage() {
   )
   const loadOwnerFilterOptions = React.useCallback(async (query?: string): Promise<AdvancedFilterOption[]> => {
     if (!canLoadOwners) return []
-    const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled, staffOnly })
+    const items = await fetchAssignableStaffMembers(query ?? '', {
+      pageSize: 100, activeOrgId, staffEnabled, staffOnly, suppressForbiddenRedirect: true,
+    })
     return mapAssignableStaffToFilterOptions(items)
   }, [activeOrgId, canLoadOwners, staffEnabled, staffOnly])
 
@@ -1283,6 +1287,8 @@ export default function CustomersDealsPage() {
 
   const dealsPresets = React.useMemo<FilterPreset[]>(() => makeDealsPresets(), [])
   const tableTitle = t('customers.deals.list.title')
+  // The analyzer describes the rows on screen. The API total may be capped
+  // or unknown, and can span many more pages than the current selection.
   const visibleRowCount = isLoading || customFieldDefsLoading || loadFailed ? 0 : rows.length
   const tableContext = React.useMemo(() => ({
     tableId: extensionPoints.hosts.dealsTable.tableId,
