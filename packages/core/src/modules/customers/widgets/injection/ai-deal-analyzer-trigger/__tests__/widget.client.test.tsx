@@ -140,6 +140,7 @@ describe('buildDealAnalyzerPageContext (regression for #2053)', () => {
     })
 
     expect(ctx.view).toBe('customers.deals.list')
+    expect(ctx.entityType).toBe('customers.deal')
     expect(ctx.recordType).toBeNull()
     expect(ctx.recordId).toBe('deal-1,deal-2,deal-3')
     expect(ctx.extra.selectedCount).toBe(3)

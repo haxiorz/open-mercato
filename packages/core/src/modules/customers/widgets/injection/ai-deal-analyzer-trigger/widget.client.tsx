@@ -28,6 +28,8 @@ const dockViewport = '(min-width: 64rem)'
 
 export interface DealAnalyzerPageContext {
   view: 'customers.deals.list'
+  entityType?: 'customers.deal'
+  transientSelection?: true
   recordType: null
   recordId: string | null
   extra: {
@@ -68,6 +70,8 @@ export function buildDealAnalyzerPageContext(context: HostInjectionContext | und
   const recordId = selectedIds.length > 0 ? selectedIds.join(',') : null
   return {
     view: 'customers.deals.list',
+    entityType: 'customers.deal',
+    transientSelection: true,
     recordType: null,
     recordId,
     extra: {

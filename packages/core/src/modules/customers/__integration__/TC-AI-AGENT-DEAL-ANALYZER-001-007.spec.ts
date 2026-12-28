@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { createOrganizationFixture, deleteOrganizationIfExists } from '@open-mercato/core/helpers/integration/authFixtures';
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures';
 
 export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
 
@@ -9,8 +12,8 @@ export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
  * End-to-end integration coverage for the `customers.deal_analyzer` agentic
  * demo (spec: `2026-05-08-ai-agents-deal-analyzer-demo`).
  *
- * Every test uses page.route() stubs — no real LLM or database is required.
- * All assertions are based on the SSE chat transcript and the agents API payload.
+ * Chat responses are stubbed. The dock regression uses the real organization
+ * switcher and two temporary organizations.
  *
  * Coverage table:
  *
@@ -44,6 +47,88 @@ export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
 
 const DEALS_PAGE = '/backend/customers/deals';
 const PLAYGROUND_PAGE = '/backend/config/ai-assistant/playground';
+
+test('docked Deal Analyzer sends only current selections across organization changes and reloads', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const token = await getAuthToken(request, 'superadmin');
+  const { tenantId } = getTokenContext(await getAuthToken(request, 'admin'));
+  const stamp = Date.now();
+  const name = `Analyzer sibling ${stamp}`;
+  const organizationId = await createOrganizationFixture(request, token, { tenantId, name: `Analyzer home ${stamp}` });
+  let sibling: string | null = null;
+  try {
+    sibling = await createOrganizationFixture(request, token, { tenantId, name });
+    const cedar = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', title: 'Cedar', status: 'open' };
+    const moss = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: 'Moss', status: 'open' };
+    const maple = { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', title: 'Maple', status: 'open' };
+    await login(page, 'superadmin');
+    await page.setViewportSize({ width: 1440, height: 950 });
+    const url = new URL(page.url()).origin;
+    await page.context().addCookies([
+      { name: 'om_selected_tenant', value: tenantId, url },
+      { name: 'om_selected_org', value: organizationId, url },
+    ]);
+    await page.route('**/api/customers/deals?*', async (route) => {
+      const cookies = await page.context().cookies();
+      const items = cookies.some((cookie) => cookie.name === 'om_selected_org' && cookie.value === sibling)
+        ? [maple] : [cedar, moss];
+      await route.fulfill({ json: { items, total: items.length, totalPages: 1 } });
+    });
+    const chat = '**/api/ai_assistant/ai/chat?*';
+    await page.route(chat, (route) => route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'data: {"type":"text-delta","delta":"OK"}\n\ndata: [DONE]\n\n',
+    }));
+    await page.goto(DEALS_PAGE, { waitUntil: 'domcontentloaded' });
+    const trigger = page.locator('[data-ai-deal-analyzer-trigger]');
+    const sheet = page.locator('[data-ai-deal-analyzer-sheet]');
+    const dock = page.locator('[data-ai-dock-panel]');
+    const suggestions = dock.locator('[data-ai-chat-suggestions] button');
+    const row = (title: string) => page.getByRole('row').filter({ hasText: title }).getByRole('checkbox');
+    await expect(row('Cedar')).toBeVisible({ timeout: 30_000 });
+    await trigger.press('Enter');
+    await expect(sheet.locator('[data-ai-chat-context-item]')).toContainText('2 deals in view');
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    await row('Cedar').click();
+    await row('Moss').click();
+    await trigger.click();
+    await sheet.locator('[data-ai-deal-analyzer-dock]').click();
+    await expect(dock.locator('[data-ai-chat-context-item]')).toContainText('2 deals selected');
+    await row('Moss').click();
+    await expect(dock.locator('[data-ai-chat-context-item]')).toContainText('1 deal selected');
+    await row('Cedar').click();
+    await expect(suggestions).toHaveCount(3);
+    await row('Cedar').click();
+    await expect(suggestions).toHaveCount(2);
+    const selected = page.waitForRequest(chat);
+    await suggestions.nth(1).click();
+    expect((await selected).postDataJSON().pageContext).toMatchObject({ entityType: 'customers.deal', recordId: cedar.id });
+
+    await page.getByRole('button', { name: /^Organization:/ }).first().click();
+    await page.getByRole('button', { name, exact: true }).click();
+    await expect(page.getByRole('button', { name: `Organization: ${name}`, exact: true })).toBeVisible();
+    await expect(row('Maple')).toBeVisible({ timeout: 30_000 });
+    await expect(dock.locator('[data-ai-chat-context-item]')).toContainText('1 deal in view');
+    await dock.locator('#ai-chat-composer').fill('Review opportunities after switching organizations.');
+    const switched = page.waitForRequest(chat);
+    await dock.locator('#ai-chat-composer').press('Enter');
+    expect((await switched).postDataJSON().pageContext.recordId).toBeNull();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(row('Maple')).toBeVisible({ timeout: 30_000 });
+    await expect(dock.locator('[data-ai-chat-context-item]')).toContainText('1 deal in view');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await trigger.click();
+    await expect(sheet).toBeVisible();
+    await sheet.locator('#ai-chat-composer').fill('Review opportunities after reload.');
+    const reloaded = page.waitForRequest(chat);
+    await sheet.locator('#ai-chat-composer').press('Enter');
+    expect((await reloaded).postDataJSON().pageContext.recordId).toBeNull();
+  } finally {
+    await deleteOrganizationIfExists(request, token, sibling);
+    await deleteOrganizationIfExists(request, token, organizationId);
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Shared mock payloads
