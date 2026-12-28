@@ -12,6 +12,7 @@ import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library
 import { useAiDock } from '@open-mercato/ui/ai/AiDock'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import english from '../../../../i18n/en.json'
+import polish from '../../../../i18n/pl.json'
 import DealAnalyzerTriggerWidget, {
   buildDealAnalyzerPageContext,
   DEAL_ANALYZER_AGENT_ID,
@@ -60,6 +61,7 @@ describe('Deal Analyzer dock and dialog', () => {
     const { rerender } = render(<DealAnalyzerTriggerWidget context={{ selectedRowIds: ['current-deal'] }} />, { wrapper })
     expect(dock).toHaveBeenLastCalledWith(expect.objectContaining({
       pageContext: expect.objectContaining({ recordId: 'current-deal' }),
+      contextItems: [{ label: '1 deal selected' }],
     }))
 
     rerender(<DealAnalyzerTriggerWidget context={{ rowCount: 2 }} />)
@@ -89,6 +91,7 @@ describe('Deal Analyzer dock and dialog', () => {
     fireEvent.click(trigger)
 
     const dialog = screen.getByRole('dialog', { name: 'Deal Analyzer' })
+    expect(screen.getByText('Acting on 1 deal')).toBeTruthy()
     expect(dock).not.toHaveBeenCalled()
     fireEvent.keyDown(dialog, { key: 'Escape' })
 
@@ -111,6 +114,17 @@ it('keeps analysis suggestions separate from the explicit stage move request', (
   expect(result.current[0]?.prompt).not.toMatch(/propose|stage move/i)
   expect(result.current[1]?.prompt).toContain('3 selected deals by currency')
   expect(result.current[1]?.prompt).toContain('choose a stalled deal and a target stage')
+})
+
+it.each([
+  ['en', english, 'only the selected deal.', 'choose a target stage'],
+  ['pl', polish, 'tylko wybraną szansę.', 'wybór etapu docelowego'],
+] as const)('uses singular selection prompts and retains stage choice in %s', (locale, dict, analysis, stageChoice) => {
+  const { result } = renderHook(() => useDealAnalyzerSuggestions(true, 1), {
+    wrapper: ({ children }) => <I18nProvider locale={locale} dict={dict}>{children}</I18nProvider>,
+  })
+  expect(result.current[0]?.prompt).toContain(analysis)
+  expect(result.current[1]?.prompt).toContain(stageChoice)
 })
 
 describe('buildDealAnalyzerPageContext (regression for #2053)', () => {

@@ -90,11 +90,13 @@ export function useDealAnalyzerSuggestions(
             'customers.deal_analyzer.suggestions.analyzeSelected',
             'Analyze selected deals',
           ),
-          prompt: t(
-            'customers.deal_analyzer.suggestions.analyzeSelectedPrompt',
-            'Analyze only the selected deals ({count}). Show which have stalled and group their values by currency.',
-            { count: selectedCount },
-          ),
+          prompt: selectedCount === 1
+            ? t('customers.deal_analyzer.suggestions.analyzeSingleSelectedPrompt', 'Analyze only the selected deal. Check whether it has stalled and report its value and currency.')
+            : t(
+                'customers.deal_analyzer.suggestions.analyzeSelectedPrompt',
+                'Analyze only the selected deals ({count}). Show which have stalled and group their values by currency.',
+                { count: selectedCount },
+              ),
           icon: <TrendingDown className="size-4" />,
         },
         {
@@ -102,11 +104,13 @@ export function useDealAnalyzerSuggestions(
             'customers.deal_analyzer.suggestions.proposeStageMove',
             'Propose stage moves for selected deals',
           ),
-          prompt: t(
-            'customers.deal_analyzer.suggestions.proposeStageMovePrompt',
-            'Analyze my {count} selected deals by currency. Ask me to choose a stalled deal and a target stage before proposing a move for approval.',
-            { count: selectedCount },
-          ),
+          prompt: selectedCount === 1
+            ? t('customers.deal_analyzer.suggestions.proposeSingleStageMovePrompt', 'Analyze the selected deal. Ask me to choose a target stage before proposing a move for approval.')
+            : t(
+                'customers.deal_analyzer.suggestions.proposeStageMovePrompt',
+                'Analyze my {count} selected deals by currency. Ask me to choose a stalled deal and a target stage before proposing a move for approval.',
+                { count: selectedCount },
+              ),
           icon: <Handshake className="size-4" />,
         },
       ]
@@ -156,17 +160,15 @@ function useDealAnalyzerContextItems(pageContext: DealAnalyzerPageContext): AiCh
     const { selectedCount, totalMatching } = pageContext.extra
     if (selectedCount > 0) {
       items.push({
-        label: t(
-          'customers.deal_analyzer.context.selectedDeals',
-          '{count} deals selected',
-        ).replace('{count}', String(selectedCount)),
+        label: selectedCount === 1
+          ? t('customers.deal_analyzer.context.selectedDeal', '1 deal selected')
+          : t('customers.deal_analyzer.context.selectedDeals', '{count} deals selected', { count: selectedCount }),
       })
     } else if (totalMatching > 0) {
       items.push({
-        label: t(
-          'customers.deal_analyzer.context.dealsInView',
-          '{count} deals in view',
-        ).replace('{count}', String(totalMatching)),
+        label: totalMatching === 1
+          ? t('customers.deal_analyzer.context.dealInView', '1 deal in view')
+          : t('customers.deal_analyzer.context.dealsInView', '{count} deals in view', { count: totalMatching }),
       })
     }
     return items
@@ -188,6 +190,16 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
   const hasSelection = selectedCount > 0
   const suggestions = useDealAnalyzerSuggestions(hasSelection, selectedCount)
   const contextItems = useDealAnalyzerContextItems(pageContext)
+  const description = selectedCount === 1
+    ? t('customers.deal_analyzer.sheet.descriptionWithSingleSelection', 'Analyzing 1 selected deal for pipeline health and stage move proposals.')
+    : hasSelection
+      ? t('customers.deal_analyzer.sheet.descriptionWithSelection', 'Analyzing {count} selected deals for pipeline health and stage move proposals.', { count: selectedCount })
+      : t('customers.deal_analyzer.sheet.description', 'Multi-step deal health analyzer. Surfaces stalled deals and proposes stage transitions for approval.')
+  const welcomeDescription = selectedCount === 1
+    ? t('customers.deal_analyzer.sheet.welcomeDescriptionSingle', 'Ready to analyze the selected deal.')
+    : hasSelection
+      ? t('customers.deal_analyzer.sheet.welcomeDescriptionSelection', 'Ready to analyze your {count} selected deals:', { count: selectedCount })
+      : t('customers.deal_analyzer.sheet.welcomeDescriptionAll', 'Analyze deal pipeline health and propose stage moves:')
 
   const assistant = React.useMemo<AiDockedAssistant>(() => ({
     agent: DEAL_ANALYZER_AGENT_ID,
@@ -201,16 +213,8 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
     suggestions,
     contextItems,
     welcomeTitle: t('customers.deal_analyzer.sheet.welcomeTitle', 'Deal Analyzer'),
-    welcomeDescription: hasSelection
-      ? t(
-          'customers.deal_analyzer.sheet.welcomeDescriptionSelection',
-          'Ready to analyze your {count} selected deals:',
-        ).replace('{count}', String(selectedCount))
-      : t(
-          'customers.deal_analyzer.sheet.welcomeDescriptionAll',
-          'Analyze deal pipeline health and propose stage moves:',
-        ),
-  }), [contextItems, hasSelection, pageContext, selectedCount, suggestions, t])
+    welcomeDescription,
+  }), [contextItems, pageContext, suggestions, t, welcomeDescription])
 
   const docked = dock.state.assistant?.agent === DEAL_ANALYZER_AGENT_ID
 
@@ -300,31 +304,19 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
                   data-ai-deal-analyzer-selection-pill=""
                   data-ai-deal-analyzer-selected-count={selectedCount}
                 >
-                  {t(
-                    'customers.deal_analyzer.sheet.selectionPill',
-                    'Acting on {count} deals',
-                  ).replace('{count}', String(selectedCount))}
+                  {selectedCount === 1
+                    ? t('customers.deal_analyzer.sheet.singleSelectionPill', 'Acting on 1 deal')
+                    : t('customers.deal_analyzer.sheet.selectionPill', 'Acting on {count} deals', { count: selectedCount })}
                 </span>
               ) : null}
             </div>
-            <DialogDescription>
-              {hasSelection
-                ? t(
-                    'customers.deal_analyzer.sheet.descriptionWithSelection',
-                    'Analyzing {count} selected deals for pipeline health and stage move proposals.',
-                  ).replace('{count}', String(selectedCount))
-                : t(
-                    'customers.deal_analyzer.sheet.description',
-                    'Multi-step deal health analyzer. Surfaces stalled deals and proposes stage transitions for approval.',
-                  )}
-            </DialogDescription>
+            <DialogDescription>{description}</DialogDescription>
           </DialogHeader>
           <DealAnalyzerChatBody
             pageContext={pageContext}
             suggestions={suggestions}
             contextItems={contextItems}
-            hasSelection={hasSelection}
-            selectedCount={selectedCount}
+            welcomeDescription={welcomeDescription}
           />
         </DialogContent>
       </Dialog>
@@ -336,16 +328,14 @@ interface DealAnalyzerChatBodyProps {
   pageContext: DealAnalyzerPageContext
   suggestions: AiChatSuggestion[]
   contextItems: AiChatContextItem[]
-  hasSelection: boolean
-  selectedCount: number
+  welcomeDescription: string
 }
 
 function DealAnalyzerChatBody({
   pageContext,
   suggestions,
   contextItems,
-  hasSelection,
-  selectedCount,
+  welcomeDescription,
 }: DealAnalyzerChatBodyProps) {
   const t = useT()
   const sessions = useAiChatSessions()
@@ -373,17 +363,7 @@ function DealAnalyzerChatBody({
             suggestions={suggestions}
             contextItems={contextItems}
             welcomeTitle={t('customers.deal_analyzer.sheet.welcomeTitle', 'Deal Analyzer')}
-            welcomeDescription={
-              hasSelection
-                ? t(
-                    'customers.deal_analyzer.sheet.welcomeDescriptionSelection',
-                    'Ready to analyze your {count} selected deals:',
-                  ).replace('{count}', String(selectedCount))
-                : t(
-                    'customers.deal_analyzer.sheet.welcomeDescriptionAll',
-                    'Analyze deal pipeline health and propose stage moves:',
-                  )
-            }
+            welcomeDescription={welcomeDescription}
           />
         ) : null}
       </div>
