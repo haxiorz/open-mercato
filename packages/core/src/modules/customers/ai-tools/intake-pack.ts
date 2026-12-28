@@ -5,7 +5,7 @@ import type { RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { companyIdentifierPreviewSchema } from '../data/validators'
 import { findCustomerIdsByAddress } from '../lib/findPeopleByAddresses'
 import { normalizePhoneLookupDigits } from '../lib/personPhoneLookup'
-import { canReadCustomerParents, projectCustomerNames, readProjectedString, resolveEm } from './_shared'
+import { filterRowsByCustomerParents, projectCustomerNames, readProjectedString, resolveEm } from './_shared'
 import { runCustomerApi } from './api-operation'
 import { translateCustomerToolMessage } from './translations'
 import type { CustomersAiToolDefinition, CustomersToolContext } from './types'
@@ -14,6 +14,7 @@ import intakeAddressTools from './intake-addresses-tags'
 import intakeRelationshipTools from './intake-relationships'
 
 const pageSize = 10
+const emailAccessBatchSize = 50
 const matchInput = z.strictObject({
   email: z.string().trim().email().max(320).toLowerCase().optional(),
   phone: z.string().trim().max(50).refine((value) => normalizePhoneLookupDigits(value).length >= 4).optional(),
@@ -54,14 +55,29 @@ async function matchEmail(ctx: CustomersToolContext, email: string, access: Reco
     throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.leadOrganizationRequired', 'Select an authorized organization before checking lead addresses'))
   }
   const org = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+  const em = resolveEm(ctx)
+  const matchLimit = pageSize + 1
   const candidates = async (kind: 'person' | 'company') => {
     const ids: string[] = []
-    for await (const id of findCustomerIdsByAddress(resolveEm(ctx), email, org, kind)) {
-      if (!(await canReadCustomerParents(access, { entityId: id }))) continue
-      ids.push(id)
-      if (ids.length > pageSize) break
+    const batch: string[] = []
+    const readBatch = async () => {
+      const readable = await filterRowsByCustomerParents(access, batch.splice(0), (entityId) => ({ entityId }))
+      ids.push(...readable)
     }
-    return ids
+    try {
+      for await (const id of findCustomerIdsByAddress(em, email, org, kind)) {
+        batch.push(id)
+        if (batch.length < emailAccessBatchSize) continue
+        await readBatch()
+        if (ids.length >= matchLimit) break
+      }
+    } catch (error) {
+      if (batch.length === 0) throw error
+      await readBatch()
+      if (ids.length < matchLimit) throw error
+    }
+    await readBatch()
+    return ids.slice(0, matchLimit)
   }
   return Promise.all([candidates('person'), candidates('company')])
 }

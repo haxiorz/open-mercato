@@ -1,5 +1,6 @@
 import './scope-fixture'
 import { z } from 'zod'
+import * as recordAccessFacade from '@open-mercato/shared/lib/access/facade'
 import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { requireInteractionUsersInScope } from '../../lib/interactionUsers'
@@ -245,6 +246,53 @@ describe('intake discovery', () => {
     expect(runMock).toHaveBeenCalledWith(expect.objectContaining({
       path: '/customers/people', query: expect.objectContaining({ ids: `${personId},${otherId}` }),
     }))
+  })
+
+  it.each([1, 2, 12])('batches record access when hidden exact matches precede %i visible matches', async (visibleCount) => {
+    const email = 'jess@example.org'
+    const hiddenCount = 120
+    const ids = Array.from({ length: hiddenCount + visibleCount }, (_, index) =>
+      `a8498358-f485-422e-813d-${String(index).padStart(12, '0')}`,
+    )
+    const visibleIds = ids.slice(hiddenCount)
+    const visible = new Set(visibleIds)
+    const fixture = createRecordAccessFixture({
+      decisions: { 'customers:customer_entity': {
+        kind: 'terms', terms: [{ op: 'in', column: 'id', values: visibleIds }], fingerprint: 'restricted-leads',
+      } },
+    })
+    const runIdQuery = jest.fn(async ({ ids: batch }: recordAccessFacade.RecordAccessIdQuery) =>
+      batch.filter((id) => visible.has(id)).reverse(),
+    )
+    const access = jest.spyOn(recordAccessFacade, 'getRecordAccess').mockReturnValue(
+      recordAccessFacade.createRecordAccess({ queryHook: fixture.queryHook, runIdQuery }),
+    )
+    findMock.mockImplementation(async (_em, _model, where) => where.kind === 'person'
+      ? ids.map((id) => ({ id, primaryEmail: email }))
+      : [])
+    runMock.mockImplementation(async ({ path, query }: AiApiOperationRequest) => {
+      if (path !== '/customers/people') return success(page([]))
+      const projectedIds = String(query?.ids).split(',')
+      return success({
+        items: projectedIds.slice(0, 10).map((id) => ({ id, primary_email: email })),
+        total: projectedIds.length,
+      })
+    })
+
+    try {
+      const result = await tool('match_lead').handler({ email }, context())
+      expect(result).toMatchObject({
+        people: visibleIds.slice(0, 10).map((id) => ({ id, matchedBy: ['email'] })),
+        truncated: visibleCount > 10,
+        needsReview: visibleCount > 1,
+      })
+      expect(runIdQuery.mock.calls.map(([query]) => query.ids.length)).toEqual([50, 50, 20 + visibleCount])
+      expect(runMock).toHaveBeenCalledWith(expect.objectContaining({
+        path: '/customers/people', query: expect.objectContaining({ ids: visibleIds.slice(0, 11).join(',') }),
+      }))
+    } finally {
+      access.mockRestore()
+    }
   })
 
   describe.each([['person', personId], ['company', companyId]] as const)('%s email projection', (kind, id) => {
