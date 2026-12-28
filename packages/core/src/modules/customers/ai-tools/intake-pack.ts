@@ -4,6 +4,7 @@ import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/ai
 import type { RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { companyIdentifierPreviewSchema } from '../data/validators'
 import { findCustomerIdsByAddress } from '../lib/findPeopleByAddresses'
+import { readLeadAffiliations } from '@open-mercato/core/modules/customers/lib/leadAffiliationBatch'
 import { normalizePhoneLookupDigits } from '../lib/personPhoneLookup'
 import { filterRowsByCustomerParents, projectCustomerNames, readProjectedString, resolveEm } from './_shared'
 import { runCustomerApi } from './api-operation'
@@ -39,8 +40,6 @@ type MatchPage = {
   total: number
   totalIsCapped?: boolean
 }
-type Affiliation = { id: string; companyId: string; displayName: string; isPrimary: boolean }
-
 function matchesProjectedEmail(row: MatchPage['items'][number], email: string) {
   const addresses = [row.primary_email, row.primaryEmail].filter((value) => value !== undefined)
   return addresses.length > 0 && addresses.every((value) => readProjectedString(value)?.trim().toLowerCase() === email)
@@ -147,10 +146,15 @@ const matchLead: CustomersAiToolDefinition = {
       add(people, id, names.get(id) ?? null, 'phone')
     }
     if (people.size > pageSize || companies.size > pageSize) truncated = true
-    const candidates = await Promise.all([...people.values()].slice(0, pageSize).map(async (person) => {
-      const { items } = await runCustomerApi<{ items: Affiliation[] }>(ctx, {
-        method: 'GET', path: `/customers/people/${z.string().uuid().parse(person.id)}/companies`,
-      }, matchLead)
+    const selected = [...people.values()].slice(0, pageSize)
+    const scope = ctx.tenantId && ctx.organizationId ? { tenantId: ctx.tenantId, organizationId: ctx.organizationId } : null
+    const affiliationsByPerson = await readLeadAffiliations(
+      selected.map(({ id }) => z.string().uuid().parse(id)),
+      scope,
+      (path) => runCustomerApi(ctx, { method: 'GET', path }, matchLead),
+    )
+    const candidates = await Promise.all(selected.map(async (person, index) => {
+      const items = affiliationsByPerson[index]
       const names = await projectCustomerNames(access, items.map(({ companyId, displayName }) => ({ id: companyId, displayName })))
       const affiliations = items.map(({ id, companyId, isPrimary }) => ({
         linkId: id, companyId, displayName: names.get(companyId) ?? null, isPrimary,

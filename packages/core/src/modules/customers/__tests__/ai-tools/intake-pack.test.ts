@@ -2,9 +2,16 @@ import './scope-fixture'
 import { z } from 'zod'
 import * as recordAccessFacade from '@open-mercato/shared/lib/access/facade'
 import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
+import { bindRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
+import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
+import { bindMatchedApiRoutePath } from '@open-mercato/shared/lib/modules/api-route-identity'
+import { applyApiRouteOverrides, resetApiRouteOverridesForTests } from '@open-mercato/shared/modules/overrides'
+import { registerApiRouteManifests } from '@open-mercato/shared/modules/registry'
 import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { requireInteractionUsersInScope } from '../../lib/interactionUsers'
-import { CustomerEntity } from '../../data/entities'
+import { CustomerEntity, CustomerPersonCompanyLink, CustomerPersonProfile } from '../../data/entities'
+import { GET as readPersonCompanies } from '../../api/people/[id]/companies/route'
+import { loadPersonContext } from '../../api/people/[id]/companies/context'
 import intakeTools from '../../ai-tools/intake-pack'
 import peopleTools from '../../ai-tools/people-pack'
 import companyTools from '../../ai-tools/companies-pack'
@@ -26,6 +33,7 @@ jest.mock('@open-mercato/shared/lib/ai/api-operation-runner', () => ({
   createAiApiOperationRunner: (ctx: unknown) => runnerMock(ctx),
 }))
 jest.mock('../../lib/interactionUsers', () => ({ requireInteractionUsersInScope: jest.fn() }))
+jest.mock('../../api/people/[id]/companies/context', () => ({ loadPersonContext: jest.fn() }))
 
 const personId = 'c8498358-f485-422e-813d-95b541d4fe12'
 const companyId = '829a4596-31cc-46b2-a47f-d2499c0ebfb3'
@@ -248,7 +256,7 @@ describe('intake discovery', () => {
     }))
   })
 
-  it.each([1, 2, 12])('batches record access when hidden exact matches precede %i visible matches', async (visibleCount) => {
+  it.each([1, 2, 11, 12])('batches record access when hidden exact matches precede %i visible matches', async (visibleCount) => {
     const email = 'jess@example.org'
     const hiddenCount = 120
     const ids = Array.from({ length: hiddenCount + visibleCount }, (_, index) =>
@@ -292,6 +300,90 @@ describe('intake discovery', () => {
       }))
     } finally {
       access.mockRestore()
+    }
+  })
+
+  it.each([
+    { count: 1, extension: 'none', requests: 1 },
+    { count: 10, extension: 'none', requests: 1 },
+    { count: 2, extension: 'interceptor', requests: 2 },
+    { count: 2, extension: 'route override', requests: 2 },
+  ])('reads affiliations for $count leads in $requests requests with extension=$extension', async ({ count, extension, requests }) => {
+    const email = 'jess@example.org'
+    const ids = Array.from({ length: count }, (_, index) => `d8498358-f485-422e-813d-${String(index).padStart(12, '0')}`)
+    const [first, second] = ids
+    const person = (id: string) => ({ id, ...scope })
+    const company = { id: companyId, displayName: 'Private company', ...scope }
+    const profile = (id: string) => ({ entity: person(id), company: id === second ? company : null, ...scope })
+    const active = { id: userId, person: person(first), company, isPrimary: false, employmentStatus: 'active' }
+    const ended = { ...active, id: otherId, employmentStatus: 'ended' }
+    const hidden = { ...active, id: personId, company: { ...company, id: otherId } }
+    const pattern = '/customers/people/[id]/companies'
+    const fixture = createRecordAccessFixture({
+      decisions: { 'customers:customer_entity': {
+        kind: 'terms', terms: [{ op: 'in', column: 'id', values: [...ids, companyId] }], fingerprint: 'restricted-affiliations',
+      } },
+      fieldLevels: { 'customers:customer_entity': { displayName: 'masked' } },
+      maskValue: 'Restricted',
+    })
+    const readable = new Set([...ids, companyId])
+    const recordAccess = jest.spyOn(recordAccessFacade, 'getRecordAccess').mockReturnValue(recordAccessFacade.createRecordAccess({
+      queryHook: fixture.queryHook, fieldHook: fixture.fieldHook,
+      runIdQuery: async ({ ids: batch }) => batch.filter((id) => readable.has(id)),
+    }))
+    const ctx = makeCtx()
+    const rbac = { userHasAllFeatures: jest.fn(async () => true) }
+    ctx.container.resolve.mockImplementation((name: string) => name === 'rbacService' ? rbac : name === 'em' ? ctx.em : undefined)
+    const loadContext = jest.mocked(loadPersonContext)
+    loadContext.mockImplementation(async (_request, id) => ({
+      auth: { sub: ctx.userId, tenantId: scope.tenantId, orgId: scope.organizationId },
+      selectedOrganizationId: scope.organizationId, container: ctx.container, em: ctx.em,
+      person: person(id), profile: profile(id),
+    } as Awaited<ReturnType<typeof loadPersonContext>>))
+    if (extension === 'route override') applyApiRouteOverrides({ [`GET /api${pattern}`]: { handler: readPersonCompanies } })
+    registerApiRouteManifests([{ path: pattern, moduleId: 'customers', kind: 'route-file', methods: ['GET'], load: async () => ({ GET: readPersonCompanies }) }])
+    if (extension === 'interceptor') registerApiInterceptors([{ moduleId: 'example', interceptors: [{
+      id: 'example.affiliation', targetRoute: `customers/people/${second}/companies`, methods: ['GET'], scope: 'request',
+      after: async () => ({}),
+    }] }])
+
+    findMock.mockImplementation(async (_em, model, where) => {
+      if (model === CustomerEntity) return where.kind === 'person' ? ids.map((id) => ({ id, primaryEmail: email })) : []
+      if (model === CustomerPersonProfile) return ids.slice(1).map(profile)
+      if (model === CustomerPersonCompanyLink) return where.person.$in || where.person.id === first ? [active, ended, hidden] : []
+      throw new Error('Unexpected entity')
+    })
+    runMock.mockImplementation(async ({ path }: AiApiOperationRequest) => {
+      if (path === '/customers/people') return success(page(ids.map((id) => ({ id, primary_email: email }))))
+      const id = path.split('/')[3]
+      const request = new Request(`http://internal.local/api${path}`)
+      expect(bindMatchedApiRoutePath(request, pattern, { id })).toBe(true)
+      bindRouteFeatureContext(request, { requireFeatures: ['customers.people.view'], effectiveOrganizationId: scope.organizationId })
+      const response = await readPersonCompanies(request, { params: { id } })
+      return { success: response.ok, statusCode: response.status, data: await response.json() }
+    })
+
+    try {
+      const result = await tool('match_lead').handler({ email, companyId }, ctx as unknown as CustomersToolContext)
+      expect(result).toMatchObject({
+        truncated: false, needsReview: count > 1, companyPhoneLookupUnverified: false,
+        people: ids.map((id) => ({ id, matchedBy: ['email'], matchesCompany: id === first || id === second,
+          affiliations: id === first ? [{ linkId: userId, companyId, displayName: 'Restricted', isPrimary: false }]
+            : id === second ? [{ linkId: companyId, companyId, displayName: 'Restricted', isPrimary: true }] : [],
+        })),
+      })
+      expect(loadContext).toHaveBeenCalledTimes(requests)
+      expect(rbac.userHasAllFeatures).toHaveBeenCalledTimes(requests)
+      expect(findMock.mock.calls.filter(([, entity]) => entity === CustomerPersonCompanyLink)).toHaveLength(requests)
+      if (count === 10) expect(findMock).toHaveBeenCalledWith(ctx.em, CustomerPersonProfile, {
+        ...scope, entity: { ...scope, id: { $in: ids.slice(1) }, kind: 'person', deletedAt: null },
+      }, { populate: ['company'] }, scope)
+    } finally {
+      recordAccess.mockRestore()
+      loadContext.mockReset()
+      registerApiInterceptors([])
+      resetApiRouteOverridesForTests()
+      registerApiRouteManifests([])
     }
   })
 
